@@ -1,0 +1,16 @@
+{
+  "host": "127.0.0.1",
+  "port": 18766,
+  "upstream": {
+    "mode": "stdio",
+    "protocol": "http",
+    "host": "127.0.0.1",
+    "port": 18765,
+    "path": "",
+    "stdioCommand": "node",
+    "stdioArgs": [
+      "./solidworks-mcp/server.mjs"
+    ],
+    "timeoutMs": 60000
+  }
+}

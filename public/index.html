@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self';" />
+  <title>Gemini × SolidWorks MCP 实时控制台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">SW</div>
+      <div>
+        <h1>Gemini × SolidWorks MCP 控制台</h1>
+        <p class="subtitle">本地桥接代理 · 实时调用监控 · 手动点测工作台</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="statusPill" class="status-pill disconnected" title="点击配置 MCP 桥接服务">
+        <span class="dot"></span>
+        <span id="statusPillText">未连接</span>
+      </button>
+      <button id="btnSwStatus" class="btn btn-secondary">查询 sw_status</button>
+      <button id="btnOpenSettings" class="btn btn-primary">MCP 桥接服务</button>
+    </div>
+  </header>
+
+  <main class="workbench">
+    <!-- Left: Tool Catalog -->
+    <section class="panel panel-tools">
+      <div class="panel-header">
+        <h2>工具目录 <span id="toolCountBadge" class="count-badge">0</span></h2>
+        <button id="btnRefreshTools" class="btn-icon" title="刷新工具列表">↻</button>
+      </div>
+      <div class="tool-filters">
+        <input id="toolSearch" type="search" placeholder="搜索工具名或说明，如 sketch / extrude / hole..." />
+        <div id="categoryChips" class="chip-row"></div>
+      </div>
+      <div id="toolList" class="tool-list">
+        <div class="empty-state">正在连接上游 MCP 服务…</div>
+      </div>
+    </section>
+
+    <!-- Center: Live SW Status + Manual Tester -->
+    <section class="panel panel-runner">
+      <div class="sw-status-card" id="swStatusCard">
+        <div class="sw-status-head">
+          <span class="sw-status-title">SolidWorks 现场状态</span>
+          <span id="swStatusMeta" class="muted">点击右上角「查询 sw_status」读取活动文档</span>
+        </div>
+        <div id="swStatusBody" class="sw-status-grid">
+          <div class="kv"><span class="k">桥接协议</span><span class="v" id="kvProtocol">-</span></div>
+          <div class="kv"><span class="k">上游地址</span><span class="v mono" id="kvUpstream">-</span></div>
+          <div class="kv"><span class="k">活动文档</span><span class="v" id="kvActiveDoc">-</span></div>
+          <div class="kv"><span class="k">状态摘要</span><span class="v" id="kvDocState">-</span></div>
+        </div>
+      </div>
+
+      <div class="runner-box">
+        <div class="panel-header">
+          <div>
+            <h2 id="runnerToolName" class="mono">请选择左侧工具</h2>
+            <p id="runnerToolDesc" class="muted small">点击任意 sw_* 工具即可自动生成参数模板并手动点测</p>
+          </div>
+          <div class="runner-actions">
+            <button id="btnFillTemplate" class="btn btn-ghost" disabled>重置模板</button>
+            <button id="btnFormatJson" class="btn btn-ghost" disabled>格式化</button>
+            <button id="btnRunTool" class="btn btn-primary" disabled>执行调用</button>
+          </div>
+        </div>
+
+        <div id="schemaHints" class="schema-hints"></div>
+
+        <div class="editor-group">
+          <label for="argsInput">请求参数 (JSON)</label>
+          <textarea id="argsInput" class="code-area" spellcheck="false" placeholder="{}"></textarea>
+        </div>
+
+        <div class="result-group">
+          <div class="result-head">
+            <span>返回结果</span>
+            <div class="result-meta">
+              <span id="runStatusBadge" class="badge hidden"></span>
+              <span id="runDuration" class="muted mono small"></span>
+              <button id="btnCopyResult" class="btn btn-ghost small-btn" disabled>复制</button>
+            </div>
+          </div>
+          <pre id="resultOutput" class="code-output">尚未执行调用</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: Real-time SSE Log Stream -->
+    <section class="panel panel-logs">
+      <div class="panel-header">
+        <h2>实时调用日志 <span id="logCountBadge" class="count-badge">0</span></h2>
+        <div class="log-head-actions">
+          <span id="sseIndicator" class="sse-dot" title="实时推送状态">SSE</span>
+          <button id="btnClearLogs" class="btn btn-ghost small-btn">清空</button>
+        </div>
+      </div>
+
+      <div class="log-filters">
+        <button class="chip active" data-log-filter="all">全部</button>
+        <button class="chip" data-log-filter="gemini">Gemini</button>
+        <button class="chip" data-log-filter="console">手动测试</button>
+        <button class="chip" data-log-filter="error">仅失败</button>
+      </div>
+
+      <div id="logList" class="log-list">
+        <div class="empty-state">暂无调用记录。Gemini 通过 CLI/API 调用或你手动点测的每一步都会实时显示在这里。</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MCP Bridge Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="settingsModalTitle">MCP 桥接服务</h3>
+        <button id="btnCloseSettings" class="btn btn-secondary small-btn">关闭</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-row">
+          <label for="cfgMode">连接协议</label>
+          <select id="cfgMode">
+            <option value="auto">自动探测（推荐：Streamable HTTP / REST / SSE）</option>
+            <option value="streamable-http">MCP Streamable HTTP (JSON-RPC 2.0)</option>
+            <option value="rest">REST 桥接接口</option>
+            <option value="sse">MCP HTTP + SSE</option>
+            <option value="stdio">本地 Stdio 命令</option>
+          </select>
+        </div>
+
+        <div id="httpFields" class="form-row">
+          <label for="cfgUrl">桥接地址</label>
+          <div class="input-action-row">
+            <input id="cfgUrl" type="text" placeholder="127.0.0.1:18765" />
+            <button id="btnApplyConfig" class="btn btn-secondary">应用</button>
+          </div>
+        </div>
+
+        <div id="stdioFields" class="hidden">
+          <div class="form-row">
+            <label for="cfgStdioCmd">启动命令 / 可执行文件路径</label>
+            <input id="cfgStdioCmd" type="text" placeholder="例如: node 或 C:\path\to\solidworks-mcp.exe" />
+          </div>
+          <div class="form-row">
+            <label for="cfgStdioArgs">启动参数（含空格路径可用引号包裹）</label>
+            <input id="cfgStdioArgs" type="text" placeholder="例如: ./solidworks-mcp/server.mjs" />
+          </div>
+          <p id="stdioLockHint" class="small muted hidden">安全保护已启用：默认禁止通过网页修改 Stdio 命令与参数，如需修改请编辑本机 config.json。</p>
+          <div class="form-row right-align">
+            <button id="btnApplyStdio" class="btn btn-primary">应用并连接</button>
+          </div>
+        </div>
+
+        <div class="modal-status-box">
+          <div>桥接地址：<span id="modalStatusAddr" class="mono">-</span></div>
+          <div>当前状态：<span id="modalStatusDetail">-</span></div>
+          <div id="modalStatusError" class="error-text hidden"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="btnReconnect" class="btn btn-secondary">重新连接</button>
+        <button id="btnResetDefault" class="btn btn-danger-outline">恢复默认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

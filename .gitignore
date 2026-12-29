@@ -1,0 +1,23 @@
+# Runtime logs, local caches & python bytecode
+logs/
+runtime/
+.venv/
+__pycache__/
+*.pyc
+*.bak
+*.tmp
+
+# Personal CAD models & task queue artifacts
+models/
+tasks/inbox/*
+tasks/processing/*
+tasks/outbox/*
+tasks/*.py
+tasks/*.mjs
+!tasks/inbox/.gitkeep
+!tasks/processing/.gitkeep
+!tasks/outbox/.gitkeep
+
+# Installer build outputs (published to GitHub Releases & loncoo.com)
+installer/build/
+dist/
