@@ -1,12 +1,12 @@
 {
-    "id":  "solidworks-mcp",
-    "name":  "SolidWorks MCP",
-    "version":  "1.0.0",
-    "downloadUrl":  "https://loncoo.com/solidworks-mcp/SolidWorks_MCP_Setup_v1.0.0.exe",
-    "sha256":  "bfb9dfc9ad8f64fbdecc6232977ce28969f60ac91d86aa480026a70dd1ca64b4",
-    "sizeMB":  "144 KB",
-    "sizeBytes":  146944,
-    "updatedAt":  "2026-12-29",
-    "changelog":  "1. 首次正式发布：SOLIDWORKS 2026 MCP（63 项原生 COM 工具，Python pywin32 与 PowerShell 回退双端 1:1 全量对齐）与单文件 Windows 一键迁移安装器\n2. 全面加固安全与稳定性：修复 sw_api_call 双下划线内部属性绕过、默认锁定 HTTP Stdio 命令与非回环 SSRF、修复桥接 stderr 管道死锁与 MCP isError 状态穿透\n3. 实测校对 SOLIDWORKS 2026 底层接口：修正国标 GB/ISO/ANSI 异型孔（HoleWizard5）枚举表、钣金转换返回值与 AccessSelections、实体去色 RemoveMaterialProperty、干涉检测 TreatSubAssembliesAsComponents 与特征删除位掩码\n4. 内置 Antigravity / Gemini CLI 自动注册、Node/Python/pywin32 自动探测与一键安装、实时 Web 控制台、免弹窗文件任务队列及 loncoo.com 在线更新检查",
-    "force":  false
+  "id": "solidworks-mcp",
+  "name": "SolidWorks MCP",
+  "version": "1.0.0",
+  "downloadUrl": "https://loncoo.com/solidworks-mcp/SolidWorks_MCP_Setup_v1.0.0.exe",
+  "sha256": "bfb9dfc9ad8f64fbdecc6232977ce28969f60ac91d86aa480026a70dd1ca64b4",
+  "sizeMB": "144 KB",
+  "sizeBytes": 146944,
+  "updatedAt": "2026-12-29",
+  "changelog": "1. 首次正式发布：SOLIDWORKS 2026 MCP（63 项原生 COM 工具，Python pywin32 与 PowerShell 回退双端 1:1 全量对齐）与单文件 Windows 一键迁移安装器\n2. 全面加固安全与稳定性：修复 sw_api_call 双下划线内部属性绕过、默认锁定 HTTP Stdio 命令与非回环 SSRF、修复桥接 stderr 管道死锁与 MCP isError 状态穿透\n3. 实测校对 SOLIDWORKS 2026 底层接口：修正国标 GB/ISO/ANSI 异型孔（HoleWizard5）枚举表、钣金转换返回值与 AccessSelections、实体去色 RemoveMaterialProperty、干涉检测 TreatSubAssembliesAsComponents 与特征删除位掩码\n4. 内置 Antigravity / Gemini CLI 自动注册、Node/Python/pywin32 自动探测与一键安装、实时 Web 控制台、免弹窗文件任务队列及 loncoo.com 在线更新检查",
+  "force": false
 }
