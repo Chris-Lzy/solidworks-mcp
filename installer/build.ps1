@@ -1,5 +1,6 @@
 param(
-    [string]$Version = '1.0.0'
+    [string]$Version = '1.1.0',
+    [switch]$SkipPyInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,10 +22,60 @@ if (-not (Test-Path -LiteralPath $CscExe)) {
     throw "Cannot find .NET 4.x C# compiler: $CscExe"
 }
 
+$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $NodeCmd -or -not (Test-Path -LiteralPath $NodeCmd.Source)) {
+    throw "Cannot find host node.exe to bundle into portable runtime"
+}
+$HostNodeExe = $NodeCmd.Source
+
 foreach ($d in @($BuildDir, $DistDir, $DocsDir)) {
     if (-not (Test-Path -LiteralPath $d)) {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
+}
+
+# Step 1: Build standalone Python + pywin32 COM worker (sw-com-worker.exe)
+$PyiDistDir = Join-Path $BuildDir 'pyi-dist'
+$PyiWorkDir = Join-Path $BuildDir 'pyi-work'
+$WorkerOutDir = Join-Path $PyiDistDir 'sw-com-worker'
+$WorkerExe = Join-Path $WorkerOutDir 'sw-com-worker.exe'
+
+if (-not $SkipPyInstaller -or -not (Test-Path -LiteralPath $WorkerExe)) {
+    Write-Host "[1/3] Building standalone sw-com-worker.exe (Python + pywin32)..." -ForegroundColor Cyan
+    $VenvDir = Join-Path $BuildDir '.py-venv'
+    $VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $VenvPy)) {
+        python -m venv $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create PyInstaller build venv" }
+    }
+    & $VenvPy -c "import pywin32_system32, PyInstaller" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        & $VenvPy -m pip install --upgrade pip pywin32 pyinstaller --quiet
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install pywin32/pyinstaller in build venv" }
+    }
+    if (Test-Path -LiteralPath $PyiDistDir) { Remove-Item -LiteralPath $PyiDistDir -Recurse -Force }
+    if (Test-Path -LiteralPath $PyiWorkDir) { Remove-Item -LiteralPath $PyiWorkDir -Recurse -Force }
+    & $VenvPy -m PyInstaller `
+        --noconfirm `
+        --clean `
+        --onedir `
+        --console `
+        --name sw-com-worker `
+        --distpath $PyiDistDir `
+        --workpath $PyiWorkDir `
+        --specpath $PyiWorkDir `
+        --hidden-import pythoncom `
+        --hidden-import pywintypes `
+        --hidden-import win32com `
+        --hidden-import win32com.client `
+        --hidden-import win32com.client.dynamic `
+        --hidden-import win32api `
+        --collect-binaries pywin32_system32 `
+        (Join-Path $RepoRoot 'solidworks-mcp\sw-com-worker.py')
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE" }
+}
+if (-not (Test-Path -LiteralPath $WorkerExe)) {
+    throw "Missing standalone worker executable: $WorkerExe"
 }
 
 $payloadRelFiles = @(
@@ -34,9 +85,13 @@ $payloadRelFiles = @(
     'sw-cli.mjs',
     'start.bat',
     'test.bat',
+    'tunnel.bat',
     'README.md',
     'RULES.md',
+    'GEMINI_SOLIDWORKS_SKILL.md',
     'src\upstream-mcp.mjs',
+    'src\mcp-oauth-proxy.mjs',
+    'scripts\gemini-tunnel.ps1',
     'public\index.html',
     'public\styles.css',
     'public\app.js',
@@ -51,7 +106,9 @@ $payloadRelFiles = @(
     'solidworks-mcp\diag-run.mjs'
 )
 
-Write-Host "[1/2] Packaging payload.zip ($($payloadRelFiles.Count) files)..." -ForegroundColor Cyan
+$workerFiles = Get-ChildItem -LiteralPath $WorkerOutDir -Recurse -File
+$totalEntries = $payloadRelFiles.Count + 1 + $workerFiles.Count
+Write-Host "[2/3] Packaging payload.zip ($totalEntries entries: app + portable node.exe + standalone sw-com-worker)..." -ForegroundColor Cyan
 if (Test-Path -LiteralPath $PayloadZip) { Remove-Item -LiteralPath $PayloadZip -Force }
 
 Add-Type -AssemblyName System.IO.Compression
@@ -69,14 +126,27 @@ try {
             $zip, $full, $entryName, [System.IO.Compression.CompressionLevel]::Optimal
         ) | Out-Null
     }
+
+    # Bundle portable node.exe so target PCs do NOT need Node.js installed
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+        $zip, $HostNodeExe, 'runtime/node/node.exe', [System.IO.Compression.CompressionLevel]::Optimal
+    ) | Out-Null
+
+    # Bundle standalone sw-com-worker.exe + pywin32 runtime so target PCs do NOT need Python installed
+    foreach ($wf in $workerFiles) {
+        $relW = $wf.FullName.Substring($WorkerOutDir.Length + 1) -replace '\\', '/'
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, $wf.FullName, ('runtime/sw-worker/' + $relW), [System.IO.Compression.CompressionLevel]::Optimal
+        ) | Out-Null
+    }
 } finally {
     $zip.Dispose()
     $fsOut.Dispose()
 }
 $zipLen = (Get-Item -LiteralPath $PayloadZip).Length
-Write-Host ("      payload.zip created: {0:N0} bytes" -f $zipLen) -ForegroundColor Green
+Write-Host ("      payload.zip created: {0:N0} bytes ({1:N1} MB)" -f $zipLen, ($zipLen / 1MB)) -ForegroundColor Green
 
-Write-Host "[2/2] Compiling $OutExe (csc.exe /warnaserror+)..." -ForegroundColor Cyan
+Write-Host "[3/3] Compiling $OutExe (csc.exe /warnaserror+)..." -ForegroundColor Cyan
 $cscArgs = @(
     '/nologo',
     '/target:winexe',
@@ -109,5 +179,5 @@ if ($LASTEXITCODE -ne 0) {
 $fi = Get-Item -LiteralPath $OutExe
 $sha = (Get-FileHash -LiteralPath $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
 Write-Host ("[OK] Built: {0}" -f $fi.FullName) -ForegroundColor Green
-Write-Host ("     Size : {0:N0} bytes ({1:N1} KB)" -f $fi.Length, ($fi.Length / 1KB)) -ForegroundColor Green
+Write-Host ("     Size : {0:N0} bytes ({1:N1} MB)" -f $fi.Length, ($fi.Length / 1MB)) -ForegroundColor Green
 Write-Host ("     SHA256: {0}" -f $sha) -ForegroundColor Cyan

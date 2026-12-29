@@ -9,6 +9,7 @@ __pycache__/
 
 # Personal CAD models & task queue artifacts
 models/
+tasks/status.json
 tasks/inbox/*
 tasks/processing/*
 tasks/outbox/*

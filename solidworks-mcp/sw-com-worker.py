@@ -2402,6 +2402,11 @@ def dispatch_tool(tool, args):
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

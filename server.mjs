@@ -16,6 +16,9 @@ const LOG_FILE = path.join(LOG_DIR, 'calls.jsonl');
 const TASKS_INBOX_DIR = path.join(__dirname, 'tasks', 'inbox');
 const TASKS_PROCESSING_DIR = path.join(__dirname, 'tasks', 'processing');
 const TASKS_OUTBOX_DIR = path.join(__dirname, 'tasks', 'outbox');
+const TASKS_STATUS_FILE = path.join(__dirname, 'tasks', 'status.json');
+const MCP_SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const mcpHttpSessions = new Map();
 
 const ALLOWED_MODES = new Set(['auto', 'stdio', 'streamable-http', 'sse', 'rest']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -129,7 +132,27 @@ function broadcastSse(event, data) {
   }
 }
 
+function writeQueueStatusFile(status) {
+  try {
+    const payload = {
+      ready: Boolean(status?.connected),
+      connected: Boolean(status?.connected),
+      toolCount: Number(status?.toolCount || 0),
+      detectedProtocol: status?.detectedProtocol || 'disconnected',
+      consoleUrl: `http://${listenHost}:${listenPort}`,
+      mcpHttpUrl: `http://${listenHost}:${listenPort}/mcp`,
+      inboxDir: 'tasks/inbox',
+      outboxDir: 'tasks/outbox',
+      updatedAt: new Date().toISOString(),
+    };
+    const tmp = `${TASKS_STATUS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, TASKS_STATUS_FILE);
+  } catch {}
+}
+
 mcp.on('status', (status) => {
+  writeQueueStatusFile(status);
   broadcastSse('status', status);
 });
 
@@ -318,6 +341,158 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const { pathname, searchParams } = reqUrl;
+
+    if (pathname === '/mcp' || pathname === '/mcp/') {
+      if (req.method === 'DELETE') {
+        const sid = String(req.headers['mcp-session-id'] || '').trim();
+        if (sid) mcpHttpSessions.delete(sid);
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      if (req.method === 'GET') {
+        sendJson(res, 405, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32000, message: 'Method Not Allowed: use POST /mcp for JSON-RPC Streamable HTTP' },
+        });
+        return;
+      }
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'Method Not Allowed' });
+        return;
+      }
+
+      const rpc = await readBodyJson(req);
+      const hasId = Object.prototype.hasOwnProperty.call(rpc, 'id') && rpc.id !== undefined;
+      const rpcId = rpc.id;
+      const rpcMethod = rpc.method;
+      const rpcParams = rpc.params && typeof rpc.params === 'object' ? rpc.params : {};
+      let sid = String(req.headers['mcp-session-id'] || '').trim();
+
+      if (rpc.jsonrpc !== '2.0' || typeof rpcMethod !== 'string' || !rpcMethod) {
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: hasId ? (rpcId ?? null) : null,
+          error: { code: -32600, message: 'Invalid Request' },
+        });
+        return;
+      }
+
+      if (!hasId || rpcMethod === 'notifications/initialized' || rpcMethod === 'notifications/cancelled') {
+        res.writeHead(202, { 'Cache-Control': 'no-store', ...(sid ? { 'Mcp-Session-Id': sid } : {}) });
+        res.end();
+        return;
+      }
+
+      if (!sid || !mcpHttpSessions.has(sid)) {
+        sid = crypto.randomUUID();
+        mcpHttpSessions.set(sid, { createdAt: Date.now() });
+        if (mcpHttpSessions.size > 64) {
+          const oldestKey = mcpHttpSessions.keys().next().value;
+          if (oldestKey) mcpHttpSessions.delete(oldestKey);
+        }
+      }
+      const mcpHeaders = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        'Mcp-Session-Id': sid,
+      };
+      const sendMcp = (payload) => {
+        res.writeHead(200, mcpHeaders);
+        res.end(JSON.stringify(payload));
+      };
+
+      if (rpcMethod === 'initialize') {
+        if (!mcp.connected) {
+          try { await mcp.connect(appConfig.upstream); } catch {}
+        }
+        const reqVer = typeof rpcParams.protocolVersion === 'string' ? rpcParams.protocolVersion : '';
+        const negotiated = MCP_SUPPORTED_PROTOCOLS.includes(reqVer) ? reqVer : MCP_SUPPORTED_PROTOCOLS[0];
+        sendMcp({
+          jsonrpc: '2.0',
+          id: rpcId,
+          result: {
+            protocolVersion: negotiated,
+            capabilities: { tools: {} },
+            serverInfo: {
+              name: 'solidworks-2026-mcp',
+              version: '1.1.0',
+            },
+          },
+        });
+        return;
+      }
+
+      if (rpcMethod === 'ping') {
+        sendMcp({ jsonrpc: '2.0', id: rpcId, result: {} });
+        return;
+      }
+
+      if (rpcMethod === 'tools/list') {
+        if (!mcp.connected) {
+          await mcp.connect(appConfig.upstream);
+        }
+        sendMcp({
+          jsonrpc: '2.0',
+          id: rpcId,
+          result: { tools: mcp.tools },
+        });
+        return;
+      }
+
+      if (rpcMethod === 'tools/call') {
+        const toolName = typeof rpcParams.name === 'string' ? rpcParams.name.trim() : '';
+        const rawToolArgs = rpcParams.arguments;
+        if (!toolName) {
+          sendMcp({
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32602, message: 'Missing or invalid tool name' },
+          });
+          return;
+        }
+        if (rawToolArgs !== undefined && (!rawToolArgs || typeof rawToolArgs !== 'object' || Array.isArray(rawToolArgs))) {
+          sendMcp({
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32602, message: 'Tool arguments must be a JSON object' },
+          });
+          return;
+        }
+        const entry = await executeAndLogTool(toolName, rawToolArgs || {}, 'gemini');
+        if (entry.result && typeof entry.result === 'object' && Array.isArray(entry.result.content)) {
+          sendMcp({ jsonrpc: '2.0', id: rpcId, result: entry.result });
+        } else if (entry.ok) {
+          sendMcp({
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(entry.result ?? {}, null, 2) }],
+              isError: false,
+            },
+          });
+        } else {
+          sendMcp({
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify({ ok: false, error: entry.error || 'Tool call failed' }, null, 2) }],
+              isError: true,
+            },
+          });
+        }
+        return;
+      }
+
+      sendMcp({
+        jsonrpc: '2.0',
+        id: rpcId,
+        error: { code: -32601, message: `Method not found: ${rpcMethod}` },
+      });
+      return;
+    }
 
     if (pathname === '/api/events' && req.method === 'GET') {
       if (sseClients.size >= MAX_SSE_CLIENTS) {
@@ -824,8 +999,10 @@ server.on('error', (err) => {
 server.listen(listenPort, listenHost, async () => {
   const consoleUrl = `http://${listenHost}:${listenPort}`;
   console.log(`[Bridge] Gemini x SolidWorks MCP 控制台已启动: ${consoleUrl}`);
+  console.log(`[Bridge] 原生 MCP Streamable HTTP 端点: ${consoleUrl}/mcp`);
   console.log(`[Bridge] 上游目标: ${buildUpstreamUrl(appConfig.upstream)} (mode=${appConfig.upstream.mode})`);
   console.log(`[Queue] 免弹窗本地任务队列已启用: tasks/inbox -> tasks/outbox`);
+  writeQueueStatusFile(mcp.getStatus());
 
   if (process.argv.includes('--open') && process.platform === 'win32') {
     const child = spawn('cmd.exe', ['/c', 'start', '', consoleUrl], {

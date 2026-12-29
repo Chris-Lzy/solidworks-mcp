@@ -9,7 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SERVER_PATH = path.join(__dirname, 'server.mjs');
 
-const proc = spawn('node', [SERVER_PATH], {
+const proc = spawn(process.execPath, [SERVER_PATH], {
   stdio: ['pipe', 'pipe', 'pipe'],
   windowsHide: true,
 });

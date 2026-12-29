@@ -594,9 +594,12 @@ export class UpstreamMcpClient extends EventEmitter {
 
   // --- Strategy 4: Stdio MCP ---
   async connectStdio() {
-    const cmd = (this.config.stdioCommand || '').trim();
+    let cmd = (this.config.stdioCommand || '').trim();
     if (!cmd) {
       throw new Error('Stdio 模式需要填写可执行文件路径或命令');
+    }
+    if (cmd.toLowerCase() === 'node' || cmd.toLowerCase() === 'node.exe') {
+      cmd = process.execPath;
     }
     const rawArgs = Array.isArray(this.config.stdioArgs) ? this.config.stdioArgs : [];
     const args = rawArgs.map((a) => {

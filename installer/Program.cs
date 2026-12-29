@@ -10,6 +10,7 @@ using System.Net;
 using System.Net.Cache;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -20,14 +21,14 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Loncoo")]
 [assembly: AssemblyProduct("SolidWorks MCP")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Loncoo. All Rights Reserved.")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace SolidWorksMcp.Setup
 {
     static class Program
     {
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.1.0";
         public const string ManifestUrl = "https://loncoo.com/solidworks-mcp/version.json";
         public const string RepoUrl = "https://github.com/Chris-Lzy/solidworks-mcp";
         public const string RegKeyPath = @"Software\Loncoo\SolidWorksMCP";
@@ -469,15 +470,31 @@ namespace SolidWorksMcp.Setup
         }
     }
 
+    sealed class UpdateInfo
+    {
+        public string LatestVersion;
+        public string DownloadUrl;
+        public string Sha256;
+        public string SizeMB;
+        public long SizeBytes;
+        public string Changelog;
+        public bool Force;
+        public bool HasUpdate;
+        public string Summary;
+    }
+
     static class UpdateChecker
     {
-        public static bool Check(out string message)
+        public static bool FetchInfo(out UpdateInfo info, out string error)
         {
+            info = null;
+            error = "";
             try
             {
                 long ts = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(Program.ManifestUrl + "?ts=" + ts);
                 req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
                 req.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
@@ -487,24 +504,142 @@ namespace SolidWorksMcp.Setup
                     Dictionary<string, object> obj = js.Deserialize<Dictionary<string, object>>(raw);
                     string latest = obj != null && obj.ContainsKey("version") ? Convert.ToString(obj["version"]) : "";
                     string dlUrl = obj != null && obj.ContainsKey("downloadUrl") ? Convert.ToString(obj["downloadUrl"]) : "";
+                    string sha = obj != null && obj.ContainsKey("sha256") ? Convert.ToString(obj["sha256"]) : "";
+                    string sizeMb = obj != null && obj.ContainsKey("sizeMB") ? Convert.ToString(obj["sizeMB"]) : "";
+                    string changelog = obj != null && obj.ContainsKey("changelog") ? Convert.ToString(obj["changelog"]) : "";
+                    long sizeBytes = 0;
+                    if (obj != null && obj.ContainsKey("sizeBytes") && obj["sizeBytes"] != null)
+                        long.TryParse(Convert.ToString(obj["sizeBytes"]), out sizeBytes);
+                    bool force = obj != null && obj.ContainsKey("force") && obj["force"] is bool && (bool)obj["force"];
+
                     if (string.IsNullOrWhiteSpace(latest))
                     {
-                        message = "未读取到远程版本号。";
+                        error = "未读取到远程版本号。";
                         return false;
                     }
                     Version cur = new Version(Program.AppVersion);
                     Version rem = new Version(latest);
-                    if (rem > cur)
-                        message = "发现新版本 v" + latest + "（当前 v" + Program.AppVersion + "）\n下载地址：" + dlUrl;
-                    else
-                        message = "当前已是最新版本 v" + Program.AppVersion + "（线上 v" + latest + "）";
+                    bool hasUpdate = (rem > cur) || (force && rem != cur);
+
+                    info = new UpdateInfo();
+                    info.LatestVersion = latest;
+                    info.DownloadUrl = dlUrl;
+                    info.Sha256 = (sha ?? "").Trim().ToLowerInvariant();
+                    info.SizeMB = sizeMb;
+                    info.SizeBytes = sizeBytes;
+                    info.Changelog = changelog;
+                    info.Force = force;
+                    info.HasUpdate = hasUpdate;
+                    info.Summary = hasUpdate
+                        ? ("发现官网新版本 v" + latest + "（当前 v" + Program.AppVersion + "，" + sizeMb + "）\n下载地址：" + dlUrl)
+                        : ("当前已是最新版本 v" + Program.AppVersion + "（线上 v" + latest + "）");
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                message = "检查更新失败：" + ex.Message;
+                error = "检查更新失败：" + ex.Message;
                 return false;
+            }
+        }
+
+        public static bool Check(out string message)
+        {
+            UpdateInfo info;
+            string err;
+            if (!FetchInfo(out info, out err))
+            {
+                message = err;
+                return false;
+            }
+            message = info.Summary;
+            return true;
+        }
+
+        public static string DownloadAndVerify(UpdateInfo info, Action<string> log)
+        {
+            if (info == null || string.IsNullOrWhiteSpace(info.DownloadUrl))
+                throw new Exception("更新清单缺少 downloadUrl。");
+            Uri dlUri = new Uri(info.DownloadUrl);
+            if (!string.Equals(dlUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("仅允许通过 HTTPS 下载官方更新包：" + info.DownloadUrl);
+
+            string fileName = Path.GetFileName(dlUri.LocalPath);
+            if (string.IsNullOrWhiteSpace(fileName) || !fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                fileName = "SolidWorks_MCP_Setup_v" + info.LatestVersion + ".exe";
+
+            string updateDir = Path.Combine(Path.GetTempPath(), "SolidWorksMCP_Updates");
+            Directory.CreateDirectory(updateDir);
+            string destPath = Path.Combine(updateDir, fileName);
+            string tmpPath = destPath + ".downloading";
+
+            if (log != null) log("[更新] 正在从官网自动下载：" + info.DownloadUrl);
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(info.DownloadUrl);
+            req.Timeout = 30000;
+            req.ReadWriteTimeout = 60000;
+            req.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
+
+            try
+            {
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream netStream = resp.GetResponseStream())
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    long total = resp.ContentLength > 0 ? resp.ContentLength : info.SizeBytes;
+                    byte[] buf = new byte[65536];
+                    long downloaded = 0;
+                    int lastPct = -10;
+                    int read;
+                    while ((read = netStream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        fs.Write(buf, 0, read);
+                        downloaded += read;
+                        if (total > 0)
+                        {
+                            int pct = (int)((downloaded * 100L) / total);
+                            if (pct >= lastPct + 15 || pct == 100)
+                            {
+                                lastPct = pct;
+                                if (log != null)
+                                    log(string.Format(CultureInfo.InvariantCulture, "[更新] 下载进度：{0}% ({1:F1} / {2:F1} MB)", pct, downloaded / 1048576.0, total / 1048576.0));
+                            }
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(info.Sha256))
+                {
+                    if (log != null) log("[更新] 正在校验 SHA-256 完整性…");
+                    string actualSha = ComputeSha256(tmpPath);
+                    if (!string.Equals(actualSha, info.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(tmpPath); } catch { }
+                        throw new Exception("SHA-256 校验不匹配！期望=" + info.Sha256 + "，实际=" + actualSha);
+                    }
+                    if (log != null) log("[更新] ✓ SHA-256 校验通过：" + actualSha);
+                }
+
+                if (File.Exists(destPath)) File.Delete(destPath);
+                File.Move(tmpPath, destPath);
+                return destPath;
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                throw;
+            }
+        }
+
+        private static string ComputeSha256(string filePath)
+        {
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream fs = File.OpenRead(filePath))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
             }
         }
     }
@@ -555,19 +690,36 @@ namespace SolidWorksMcp.Setup
             Directory.CreateDirectory(procDir);
             Directory.CreateDirectory(outboxDir);
 
-            if (log != null) log("[2/6] 释放 SOLIDWORKS 2026 MCP (63 工具)、Web 控制台与安全桥接组件…");
+            if (log != null) log("[2/6] 释放 SOLIDWORKS 2026 MCP (63 工具)、内置便携 Node.js 与独立 pywin32 COM 引擎…");
+            string swWorkerDir = Path.Combine(runtimeDir, "sw-worker");
+            if (Directory.Exists(swWorkerDir))
+            {
+                try { Directory.Delete(swWorkerDir, true); } catch { }
+            }
             ExtractEmbeddedPayload(installDir, log);
+
+            string bundledNode = Path.Combine(runtimeDir, @"node\node.exe");
+            string bundledWorker = Path.Combine(runtimeDir, @"sw-worker\sw-com-worker.exe");
 
             string nodeExe = (opt.NodeExePath ?? "").Trim().Trim('"');
             if (!string.IsNullOrWhiteSpace(nodeExe) && File.Exists(nodeExe))
                 nodeExe = Path.GetFullPath(nodeExe);
+            else if (File.Exists(bundledNode))
+                nodeExe = Path.GetFullPath(bundledNode);
 
             string pyExe = (opt.PythonExePath ?? "").Trim().Trim('"');
             if (!string.IsNullOrWhiteSpace(pyExe) && File.Exists(pyExe))
                 pyExe = Path.GetFullPath(pyExe);
 
-            // Optional pip install pywin32
-            if (!string.IsNullOrWhiteSpace(pyExe) && File.Exists(pyExe))
+            if (File.Exists(bundledNode))
+            {
+                if (log != null) log("[3/6] ✓ 内置便携 Node.js 已就绪：" + bundledNode);
+            }
+            if (File.Exists(bundledWorker))
+            {
+                if (log != null) log("      ✓ 内置独立 pywin32 COM 引擎已就绪（无需目标电脑安装 Python）：" + bundledWorker);
+            }
+            else if (!string.IsNullOrWhiteSpace(pyExe) && File.Exists(pyExe))
             {
                 bool hasWin32 = EnvLocator.HasPyWin32(pyExe);
                 if (!hasWin32 && opt.InstallPyWin32IfMissing)
@@ -581,21 +733,15 @@ namespace SolidWorksMcp.Setup
                     File.WriteAllText(Path.Combine(runtimeDir, "python.path"), pyExe, new UTF8Encoding(false));
                     if (log != null) log("[3/6] ✓ 已绑定 Python + pywin32 COM 引擎：" + pyExe);
                 }
-                else
-                {
-                    if (log != null) log("[3/6] 提示：Python 未就绪 pywin32，运行时将自动回退到 PowerShell STA COM 引擎（63 工具兼容）。");
-                }
-            }
-            else
-            {
-                if (log != null) log("[3/6] 提示：未指定 Python，运行时将使用 PowerShell STA COM 回退引擎（建议安装 Python 3 + pywin32 获得最佳速度）。");
             }
 
             // Register Antigravity & Gemini CLI
             string mcpServerJs = Path.Combine(installDir, @"solidworks-mcp\server.mjs");
             if (opt.RegisterAntigravity || opt.RegisterGeminiCli)
             {
-                string nodeCmd = (!string.IsNullOrWhiteSpace(nodeExe) && File.Exists(nodeExe)) ? nodeExe : "node";
+                string nodeCmd = File.Exists(bundledNode)
+                    ? bundledNode
+                    : ((!string.IsNullOrWhiteSpace(nodeExe) && File.Exists(nodeExe)) ? nodeExe : "node");
                 if (log != null) log("[4/6] 正在注册 MCP 客户端配置（服务名：" + Program.McpServerKey + "）…");
 
                 string userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -607,7 +753,13 @@ namespace SolidWorksMcp.Setup
                 Dictionary<string, object> serverEntry = new Dictionary<string, object>();
                 serverEntry["command"] = nodeCmd;
                 serverEntry["args"] = new List<object> { mcpServerJs };
-                if (!string.IsNullOrWhiteSpace(pyExe) && File.Exists(pyExe) && EnvLocator.HasPyWin32(pyExe))
+                if (File.Exists(bundledWorker))
+                {
+                    Dictionary<string, object> envDict = new Dictionary<string, object>();
+                    envDict["SW_MCP_WORKER_EXE"] = bundledWorker;
+                    serverEntry["env"] = envDict;
+                }
+                else if (!string.IsNullOrWhiteSpace(pyExe) && File.Exists(pyExe) && EnvLocator.HasPyWin32(pyExe))
                 {
                     Dictionary<string, object> envDict = new Dictionary<string, object>();
                     envDict["SW_MCP_PYTHON"] = pyExe;
@@ -824,10 +976,13 @@ namespace SolidWorksMcp.Setup
 
             string iconLocation = Assembly.GetExecutingAssembly().Location + ",0";
             string startBat = Path.Combine(installDir, "start.bat");
+            string tunnelBat = Path.Combine(installDir, "tunnel.bat");
             string testBat = Path.Combine(installDir, "test.bat");
 
             CreateShortcut(Path.Combine(desktop, "SolidWorks MCP 控制台.lnk"), startBat, installDir, "启动 SOLIDWORKS 2026 MCP 本地桥接服务与实时 Web 控制台", iconLocation);
+            CreateShortcut(Path.Combine(desktop, "SolidWorks 云端MCP隧道(Gemini).lnk"), tunnelBat, installDir, "启动 OAuth 2.1 + HTTPS 隧道以接入 Gemini 桌面端自定义连接器", iconLocation);
             CreateShortcut(Path.Combine(startMenu, "SolidWorks MCP 控制台.lnk"), startBat, installDir, "启动 SOLIDWORKS 2026 MCP 本地桥接服务与实时 Web 控制台", iconLocation);
+            CreateShortcut(Path.Combine(startMenu, "SolidWorks 云端MCP隧道(Gemini).lnk"), tunnelBat, installDir, "启动 OAuth 2.1 + HTTPS 隧道以接入 Gemini 桌面端自定义连接器", iconLocation);
             CreateShortcut(Path.Combine(startMenu, "SolidWorks MCP 全量测试.lnk"), testBat, installDir, "运行 SOLIDWORKS 2026 MCP 协议、安全与实机建模全量测试", iconLocation);
             CreateShortcut(Path.Combine(startMenu, "打开 SolidWorks MCP 目录.lnk"), installDir, installDir, "打开 SOLIDWORKS 2026 MCP 安装目录", iconLocation);
 
@@ -859,6 +1014,8 @@ namespace SolidWorksMcp.Setup
         {
             string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "SolidWorks MCP 控制台.lnk");
             if (File.Exists(desktopLnk)) { try { File.Delete(desktopLnk); } catch { } }
+            string desktopTunnelLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "SolidWorks 云端MCP隧道(Gemini).lnk");
+            if (File.Exists(desktopTunnelLnk)) { try { File.Delete(desktopTunnelLnk); } catch { } }
 
             string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "SolidWorks MCP");
             if (Directory.Exists(startMenuDir)) { try { Directory.Delete(startMenuDir, true); } catch { } }
@@ -910,6 +1067,7 @@ namespace SolidWorksMcp.Setup
             AutoScaleMode = AutoScaleMode.Dpi;
             InitializeUi();
             DetectEnvironment();
+            Shown += delegate(object s, EventArgs e) { StartAutoUpdateCheck(true); };
         }
 
         private void InitializeUi()
@@ -944,7 +1102,7 @@ namespace SolidWorksMcp.Setup
             header.Controls.Add(lblTitle);
 
             Label lblSub = new Label();
-            lblSub.Text = "63 项原生 COM 工具 · 实时 Web 控制台 · 免弹窗任务队列 · 跨机一键迁移";
+            lblSub.Text = "内置便携 Node.js + 独立 pywin32 COM 引擎 · 63 项工具 · 新电脑零环境依赖一键迁移";
             lblSub.ForeColor = Color.FromArgb(176, 196, 222);
             lblSub.Font = new Font("Microsoft YaHei UI", 8.8F, FontStyle.Regular);
             lblSub.AutoSize = true;
@@ -998,7 +1156,7 @@ namespace SolidWorksMcp.Setup
 
             // Node.js path
             Label lblNode = new Label();
-            lblNode.Text = "2. 本机 Node.js (18+) 路径（自动探测）：";
+            lblNode.Text = "2. Node.js 路径（已内置便携版 runtime\\node\\node.exe，留空即用内置版）：";
             lblNode.AutoSize = true;
             lblNode.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
             lblNode.Location = new Point(18, y);
@@ -1022,7 +1180,7 @@ namespace SolidWorksMcp.Setup
 
             // Python path
             Label lblPy = new Label();
-            lblPy.Text = "3. 本机 Python 3 + pywin32 路径（推荐，留空则使用 PowerShell 回退引擎）：";
+            lblPy.Text = "3. 可选外部 Python 路径（已内置独立 sw-com-worker.exe，新电脑无需装 Python）：";
             lblPy.AutoSize = true;
             lblPy.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
             lblPy.Location = new Point(18, y);
@@ -1079,7 +1237,7 @@ namespace SolidWorksMcp.Setup
             grp.Controls.Add(_chkGeminiCli);
 
             _chkShortcuts = new CheckBox();
-            _chkShortcuts.Text = "创建桌面与开始菜单快捷方式（Web 控制台 / 全量测试 / 安装目录）";
+            _chkShortcuts.Text = "创建桌面与开始菜单快捷方式（Web 控制台 / Gemini 云端 MCP 隧道 / 全量测试）";
             _chkShortcuts.Checked = true;
             _chkShortcuts.AutoSize = true;
             _chkShortcuts.Location = new Point(14, 88);
@@ -1183,26 +1341,24 @@ namespace SolidWorksMcp.Setup
             if (!string.IsNullOrWhiteSpace(nodeExe))
             {
                 string nv = EnvLocator.ProbeNodeVersion(nodeExe);
-                parts.Add("Node: ✓" + (string.IsNullOrWhiteSpace(nv) ? "" : (" " + nv)));
+                parts.Add("Node: ✓ 内置便携版 + 本机 " + nv);
             }
             else
             {
-                parts.Add("Node: ⚠ 未找到(需 18+)");
+                parts.Add("Node: ✓ 将使用安装包内置便携版");
             }
 
             if (!string.IsNullOrWhiteSpace(pyExe))
             {
                 string pv = EnvLocator.ProbePythonVersion(pyExe);
-                parts.Add(hasWin32
-                    ? ("Python: ✓ " + pv + " (pywin32 就绪)")
-                    : ("Python: ⚠ " + pv + " (缺 pywin32，可自动安装)"));
+                parts.Add("COM: ✓ 内置独立引擎 + 本机 " + pv);
             }
             else
             {
-                parts.Add("Python: 未找到(将用 PowerShell COM 回退)");
+                parts.Add("COM: ✓ 将使用安装包内置独立 pywin32 引擎");
             }
 
-            bool allGood = !string.IsNullOrWhiteSpace(nodeExe) && (!string.IsNullOrWhiteSpace(swExe));
+            bool allGood = !string.IsNullOrWhiteSpace(swExe);
             _lblEnvStatus.ForeColor = allGood ? Color.FromArgb(16, 130, 62) : Color.FromArgb(194, 96, 12);
             _lblEnvStatus.Text = string.Join("  |  ", parts.ToArray());
         }
@@ -1245,34 +1401,50 @@ namespace SolidWorksMcp.Setup
         {
             _txtLog.Clear();
             _btnInstall.Enabled = false;
-            try
-            {
-                InstallOptions opt = new InstallOptions();
-                opt.InstallDir = _txtInstallDir.Text.Trim();
-                opt.NodeExePath = _txtNodePath.Text.Trim();
-                opt.PythonExePath = _txtPythonPath.Text.Trim();
-                opt.InstallPyWin32IfMissing = _chkPipWin32.Checked;
-                opt.RegisterAntigravity = _chkAgy.Checked;
-                opt.RegisterGeminiCli = _chkGeminiCli.Checked;
-                opt.CreateShortcuts = _chkShortcuts.Checked;
-                opt.LaunchAfterInstall = _chkLaunch.Checked;
+            _btnUninstall.Enabled = false;
+            _btnInstall.Text = "正在释放并配置…";
 
-                InstallEngine.Install(opt, AppendLog);
-                MessageBox.Show(this,
-                    "SOLIDWORKS 2026 MCP v" + Program.AppVersion + " 安装与配置完成！\n\n" +
-                    "• 控制台与免弹窗队列：双击桌面「SolidWorks MCP 控制台」或运行 start.bat。\n" +
-                    "• Antigravity / Gemini CLI：已自动注册 solidworks-2026（重启客户端生效）。",
-                    "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            catch (Exception ex)
+            InstallOptions opt = new InstallOptions();
+            opt.InstallDir = _txtInstallDir.Text.Trim();
+            opt.NodeExePath = _txtNodePath.Text.Trim();
+            opt.PythonExePath = _txtPythonPath.Text.Trim();
+            opt.InstallPyWin32IfMissing = _chkPipWin32.Checked;
+            opt.RegisterAntigravity = _chkAgy.Checked;
+            opt.RegisterGeminiCli = _chkGeminiCli.Checked;
+            opt.CreateShortcuts = _chkShortcuts.Checked;
+            opt.LaunchAfterInstall = _chkLaunch.Checked;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
             {
-                AppendLog("[ERROR] " + ex.Message);
-                MessageBox.Show(this, "安装失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-            finally
-            {
-                _btnInstall.Enabled = true;
-            }
+                try
+                {
+                    InstallEngine.Install(opt, AppendLog);
+                    BeginInvoke(new Action(delegate()
+                    {
+                        _btnInstall.Enabled = true;
+                        _btnUninstall.Enabled = true;
+                        _btnInstall.Text = "一键安装 / 更新";
+                        MessageBox.Show(this,
+                            "SOLIDWORKS 2026 MCP v" + Program.AppVersion + " 安装与配置完成！\n\n" +
+                            "• 已自动释放内置便携 Node.js 与独立 pywin32 COM 引擎，无需额外安装任何运行环境。\n" +
+                            "• Gemini 桌面端原生连接器：双击桌面「SolidWorks 云端MCP隧道(Gemini)」，复制 HTTPS 地址与 6 位 PIN 码接入。\n" +
+                            "• Gemini 桌面端零弹窗模式：运行「SolidWorks MCP 控制台」，在对话中挂载安装目录并按 GEMINI_SOLIDWORKS_SKILL.md 作业。\n" +
+                            "• Antigravity / Gemini CLI：已自动注册 solidworks-2026（重启客户端生效）。",
+                            "安装完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[ERROR] " + ex.Message);
+                    BeginInvoke(new Action(delegate()
+                    {
+                        _btnInstall.Enabled = true;
+                        _btnUninstall.Enabled = true;
+                        _btnInstall.Text = "一键安装 / 更新";
+                        MessageBox.Show(this, "安装失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
 
         private void OnOpenDirClick(object sender, EventArgs e)
@@ -1298,18 +1470,92 @@ namespace SolidWorksMcp.Setup
 
         private void OnCheckUpdateClick(object sender, EventArgs e)
         {
+            StartAutoUpdateCheck(false);
+        }
+
+        private void StartAutoUpdateCheck(bool silentIfUpToDate)
+        {
             _btnCheckUpdate.Enabled = false;
-            try
+            _btnCheckUpdate.Text = "检查中…";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
             {
-                string msg;
-                UpdateChecker.Check(out msg);
-                AppendLog("[更新检查] " + msg.Replace("\n", " | "));
-                MessageBox.Show(this, msg, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            finally
+                UpdateInfo info;
+                string err;
+                bool ok = UpdateChecker.FetchInfo(out info, out err);
+                if (IsDisposed) return;
+                try
+                {
+                    BeginInvoke(new Action(delegate()
+                    {
+                        if (IsDisposed) return;
+                        _btnCheckUpdate.Enabled = true;
+                        _btnCheckUpdate.Text = (ok && info != null && info.HasUpdate) ? ("升级 v" + info.LatestVersion) : "检查更新";
+                        if (ok && info != null && info.HasUpdate)
+                        {
+                            _btnCheckUpdate.BackColor = Color.FromArgb(220, 38, 38);
+                            _btnCheckUpdate.FlatAppearance.BorderColor = Color.FromArgb(248, 113, 113);
+                            AppendLog("[官网更新] 发现新版本 v" + info.LatestVersion + "（当前 v" + Program.AppVersion + "，大小 " + info.SizeMB + "）");
+                            string prompt = "发现官网新版本 v" + info.LatestVersion + "（当前 v" + Program.AppVersion + "，大小 " + info.SizeMB + "）\n\n";
+                            if (!string.IsNullOrWhiteSpace(info.Changelog))
+                                prompt += "更新内容：\n" + info.Changelog + "\n\n";
+                            prompt += "是否立即从 loncoo.com 自动下载、校验 SHA-256 并启动新版本安装器？";
+                            DialogResult dr = MessageBox.Show(this, prompt, "发现官网新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                            if (dr == DialogResult.Yes)
+                            {
+                                StartDownloadAndLaunchUpdate(info);
+                            }
+                        }
+                        else if (!silentIfUpToDate)
+                        {
+                            string msg = ok && info != null ? info.Summary : err;
+                            AppendLog("[官网更新] " + msg.Replace("\n", " | "));
+                            MessageBox.Show(this, msg, "检查更新", MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                        }
+                        else if (ok && info != null)
+                        {
+                            AppendLog("[官网更新] 已联网校验 loncoo.com：当前已是最新版本 v" + Program.AppVersion + "。");
+                        }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        private void StartDownloadAndLaunchUpdate(UpdateInfo info)
+        {
+            _btnCheckUpdate.Enabled = false;
+            _btnInstall.Enabled = false;
+            _btnCheckUpdate.Text = "下载中…";
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
             {
-                _btnCheckUpdate.Enabled = true;
-            }
+                try
+                {
+                    string downloadedExe = UpdateChecker.DownloadAndVerify(info, AppendLog);
+                    if (IsDisposed) return;
+                    BeginInvoke(new Action(delegate()
+                    {
+                        if (IsDisposed) return;
+                        AppendLog("[更新] 正在启动新版本安装器：" + downloadedExe);
+                        ProcessStartInfo psi = new ProcessStartInfo(downloadedExe);
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        Close();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    if (IsDisposed) return;
+                    BeginInvoke(new Action(delegate()
+                    {
+                        if (IsDisposed) return;
+                        _btnCheckUpdate.Enabled = true;
+                        _btnInstall.Enabled = true;
+                        _btnCheckUpdate.Text = "升级 v" + info.LatestVersion;
+                        AppendLog("[更新失败] " + ex.Message);
+                        MessageBox.Show(this, "自动下载更新失败：\n" + ex.Message + "\n\n您也可手动访问：" + info.DownloadUrl, "更新失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }));
+                }
+            });
         }
     }
 }

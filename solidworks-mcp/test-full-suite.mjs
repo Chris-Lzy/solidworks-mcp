@@ -49,7 +49,7 @@ function skip(reason) {
 }
 
 function createStdioClient() {
-  const proc = spawn('node', [SERVER_PATH], {
+  const proc = spawn(process.execPath, [SERVER_PATH], {
     cwd: ROOT_DIR,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,

@@ -1,12 +1,12 @@
 {
   "id": "solidworks-mcp",
   "name": "SolidWorks MCP",
-  "version": "1.0.0",
-  "downloadUrl": "https://loncoo.com/solidworks-mcp/SolidWorks_MCP_Setup_v1.0.0.exe",
-  "sha256": "bfb9dfc9ad8f64fbdecc6232977ce28969f60ac91d86aa480026a70dd1ca64b4",
-  "sizeMB": "144 KB",
-  "sizeBytes": 146944,
+  "version": "1.1.0",
+  "downloadUrl": "https://loncoo.com/solidworks-mcp/SolidWorks_MCP_Setup_v1.1.0.exe",
+  "sha256": "5ad7b20da0187c483195d4df14ca8fc58078104dc4348db2a232cee605260d13",
+  "sizeMB": "45.9 MB",
+  "sizeBytes": 48119808,
   "updatedAt": "2026-12-29",
-  "changelog": "1. 首次正式发布：SOLIDWORKS 2026 MCP（63 项原生 COM 工具，Python pywin32 与 PowerShell 回退双端 1:1 全量对齐）与单文件 Windows 一键迁移安装器\n2. 全面加固安全与稳定性：修复 sw_api_call 双下划线内部属性绕过、默认锁定 HTTP Stdio 命令与非回环 SSRF、修复桥接 stderr 管道死锁与 MCP isError 状态穿透\n3. 实测校对 SOLIDWORKS 2026 底层接口：修正国标 GB/ISO/ANSI 异型孔（HoleWizard5）枚举表、钣金转换返回值与 AccessSelections、实体去色 RemoveMaterialProperty、干涉检测 TreatSubAssembliesAsComponents 与特征删除位掩码\n4. 内置 Antigravity / Gemini CLI 自动注册、Node/Python/pywin32 自动探测与一键安装、实时 Web 控制台、免弹窗文件任务队列及 loncoo.com 在线更新检查",
+  "changelog": "1. 内置便携版 Node.js 运行时与独立 sw-com-worker.exe（Python 3.12 + pywin32 + UTF-8），新电脑无需预装 Node.js 或 Python 即可双击直连 SOLIDWORKS 2026\n2. 新增原生 MCP Streamable HTTP 端点（POST /mcp）与内置 OAuth 2.1 + PKCE + 6 位 PIN 码 HTTPS 隧道（tunnel.bat / 桌面「SolidWorks 云端MCP隧道(Gemini)」），一键接入 Gemini 桌面端自定义连接器\n3. 新增 Gemini 桌面端零弹窗文件热同步指南（GEMINI_SOLIDWORKS_SKILL.md + tasks/status.json 心跳），免终端/免网络弹窗直接操控 63 项工具\n4. 安装器新增官网自动检查更新、自动下载安装包、SHA-256 完整性校验并自动启动新版本",
   "force": false
 }

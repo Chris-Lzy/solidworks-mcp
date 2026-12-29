@@ -120,7 +120,7 @@ for (let idx = 0; idx < pyLines.length; idx++) {
 }
 
 // 4. Encoding & line ending checks per RULES.md
-const batFiles = ['start.bat', 'test.bat', 'installer/build.bat'];
+const batFiles = ['start.bat', 'test.bat', 'tunnel.bat', 'installer/build.bat'];
 for (const rel of batFiles) {
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) continue;
@@ -140,8 +140,10 @@ const utf8NoBomFiles = [
   'package.json',
   'RULES.md',
   'README.md',
+  'GEMINI_SOLIDWORKS_SKILL.md',
   'TEST_REPORT.md',
   'src/upstream-mcp.mjs',
+  'src/mcp-oauth-proxy.mjs',
   'public/index.html',
   'public/styles.css',
   'public/app.js',
@@ -164,7 +166,7 @@ for (const rel of utf8NoBomFiles) {
 }
 
 // 5. Pure ASCII check for PowerShell scripts
-for (const rel of ['solidworks-mcp/sw-com-worker.ps1', 'solidworks-mcp/diag-com.ps1']) {
+for (const rel of ['solidworks-mcp/sw-com-worker.ps1', 'solidworks-mcp/diag-com.ps1', 'scripts/gemini-tunnel.ps1']) {
   const full = path.join(ROOT, rel);
   if (!fs.existsSync(full)) continue;
   const buf = fs.readFileSync(full);
@@ -177,6 +179,7 @@ const jsFiles = [
   'server.mjs',
   'sw-cli.mjs',
   'src/upstream-mcp.mjs',
+  'src/mcp-oauth-proxy.mjs',
   'public/app.js',
   'solidworks-mcp/server.mjs',
   'solidworks-mcp/tool-definitions.mjs',
@@ -194,12 +197,16 @@ for (const rel of jsFiles) {
   }
 }
 
-const pyCheck = spawnSync(process.env.SW_MCP_PYTHON || 'python', ['-m', 'py_compile', pyPath], {
+const pyExe = process.env.SW_MCP_PYTHON || 'python';
+const bundledWorker = path.join(ROOT, 'runtime', 'sw-worker', 'sw-com-worker.exe');
+const pyCheck = spawnSync(pyExe, ['-m', 'py_compile', pyPath], {
   encoding: 'utf8',
   windowsHide: true,
 });
-if (pyCheck.status !== 0) {
-  issues.push(`[Syntax] solidworks-mcp/sw-com-worker.py: ${(pyCheck.stderr || pyCheck.stdout || 'py_compile failed').trim()}`);
+if (pyCheck.error && pyCheck.error.code === 'ENOENT' && fs.existsSync(bundledWorker)) {
+  info.push('Python not on PATH; skipped py_compile (bundled sw-com-worker.exe present)');
+} else if (pyCheck.status !== 0) {
+  issues.push(`[Syntax] solidworks-mcp/sw-com-worker.py: ${(pyCheck.stderr || pyCheck.stdout || pyCheck.error?.message || 'py_compile failed').trim()}`);
 }
 
 console.log('=== Self-Check Summary ===');

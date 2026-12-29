@@ -11,6 +11,7 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PS_WORKER_SCRIPT = path.join(__dirname, 'sw-com-worker.ps1');
 const PY_WORKER_SCRIPT = path.join(__dirname, 'sw-com-worker.py');
+const BUNDLED_WORKER_EXE = path.join(ROOT_DIR, 'runtime', 'sw-worker', 'sw-com-worker.exe');
 const RUNTIME_PY_FILE = path.join(ROOT_DIR, 'runtime', 'python.path');
 const API_LOG_DIR = path.join(ROOT_DIR, 'logs');
 const API_LOG_FILE = path.join(API_LOG_DIR, 'api-calls.log');
@@ -65,18 +66,34 @@ function detectPythonWithWin32Com() {
   return null;
 }
 
-let pythonDetected = false;
-let detectedPython = null;
+let backendResolved = false;
+let resolvedBackend = null;
 
-function getPythonBackend() {
-  if (!pythonDetected) {
-    pythonDetected = true;
-    detectedPython = detectPythonWithWin32Com();
-    process.stderr.write(
-      `[solidworks-2026-mcp] COM backend: ${detectedPython ? `python-win32com (${detectedPython})` : 'powershell-fallback'}\n`
-    );
+function getComBackend() {
+  if (!backendResolved) {
+    backendResolved = true;
+    const explicitExe = process.env.SW_MCP_WORKER_EXE;
+    if (explicitExe && fs.existsSync(explicitExe)) {
+      resolvedBackend = { kind: 'exe', exe: explicitExe };
+    } else if (!process.env.SW_MCP_PYTHON && fs.existsSync(BUNDLED_WORKER_EXE)) {
+      resolvedBackend = { kind: 'exe', exe: BUNDLED_WORKER_EXE };
+    } else {
+      const pyExe = detectPythonWithWin32Com();
+      if (pyExe && fs.existsSync(PY_WORKER_SCRIPT)) {
+        resolvedBackend = { kind: 'python', exe: pyExe };
+      } else {
+        resolvedBackend = { kind: 'powershell' };
+      }
+    }
+    const desc =
+      resolvedBackend.kind === 'exe'
+        ? `bundled-win32com-exe (${resolvedBackend.exe})`
+        : resolvedBackend.kind === 'python'
+          ? `python-win32com (${resolvedBackend.exe})`
+          : 'powershell-fallback';
+    process.stderr.write(`[solidworks-2026-mcp] COM backend: ${desc}\n`);
   }
-  return detectedPython;
+  return resolvedBackend;
 }
 
 function appendApiLog(line) {
@@ -113,10 +130,16 @@ class SolidWorksComBridge {
       return this.proc;
     }
 
-    const pyExe = getPythonBackend();
+    const backend = getComBackend();
     let child;
-    if (pyExe && fs.existsSync(PY_WORKER_SCRIPT)) {
-      child = spawn(pyExe, ['-X', 'utf8', '-u', PY_WORKER_SCRIPT], {
+    if (backend.kind === 'exe') {
+      child = spawn(backend.exe, [], {
+        cwd: path.dirname(backend.exe),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } else if (backend.kind === 'python') {
+      child = spawn(backend.exe, ['-X', 'utf8', '-u', PY_WORKER_SCRIPT], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });

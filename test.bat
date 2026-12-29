@@ -10,15 +10,23 @@ if errorlevel 1 (
     echo.
 )
 
-where node >nul 2>nul
-if errorlevel 1 (
-    echo [ERROR] Node.js not found. Please install Node.js 18+.
+set "NODE_EXE="
+if exist "%~dp0runtime\node\node.exe" set "NODE_EXE=%~dp0runtime\node\node.exe"
+if not defined NODE_EXE if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
+if not defined NODE_EXE if exist "%LOCALAPPDATA%\Programs\nodejs\node.exe" set "NODE_EXE=%LOCALAPPDATA%\Programs\nodejs\node.exe"
+if not defined NODE_EXE (
+    for /f "delims=" %%I in ('where node 2^>nul') do (
+        if not defined NODE_EXE set "NODE_EXE=%%I"
+    )
+)
+if not defined NODE_EXE (
+    echo [ERROR] Node.js not found. Please reinstall SolidWorks_MCP_Setup or install Node.js 18+.
     popd
     pause
     exit /b 1
 )
 
-node "%~dp0solidworks-mcp\test-full-suite.mjs" %*
+"%NODE_EXE%" "%~dp0solidworks-mcp\test-full-suite.mjs" %*
 set "EXIT_CODE=%errorlevel%"
 popd
 pause

@@ -10,13 +10,15 @@
    - 默认以 **Stdio 模式**启动内置 `solidworks-mcp/server.mjs`（自动优先使用本机 Python + `pywin32` COM 后端，无 Python 时无缝回退至 Windows PowerShell STA COM 后端）。
    - 覆盖状态诊断、文档/配置、模型树/尺寸/包围盒/质量/测量、材料与多实体上色（`sw_body_color`）、自定义属性/方程式、草图完全定义绘制、特征与国标 GB/ISO/ANSI 异型孔（`HoleWizard5`）、钣金转换与展开 DXF、装配体实体面枚举/精确配合/限位驱动/干涉扫查、工程图 BOM 与 STEP/PDF 导出及受控 COM 逃生口（`sw_api_call`）。
    - 内置纯 OLE `IDispatch` 安全拦截，全面阻断 `ExitApp`、`CloseDoc`、`RunMacro`、`SaveAs`、模态弹窗与双下划线内部属性绕过。
-2. **多通道接入 + 免弹窗本地任务队列**
-   - **Antigravity / Gemini CLI**：安装器自动注册 `solidworks-2026` Stdio MCP（不覆盖已有的其他 MCP 配置）。
-   - **免弹窗文件队列**：`tasks/inbox/*.json` → `server.mjs` → `tasks/outbox/<id>.result.json`（自动清理历史 outbox 并支持崩溃孤儿恢复）。
-   - **统一本地 Web 控制台 + CLI**：监听 `127.0.0.1:18766`，默认禁止经由 HTTP 修改 `stdioCommand` 与访问非回环上游，防止本机提权与 SSRF。
-3. **单文件 Windows 一键安装与跨机迁移 EXE**
-   - 从 [loncoo.com/downloads.html](https://loncoo.com/downloads.html) 或本仓库 [Releases](https://github.com/Chris-Lzy/solidworks-mcp/releases) 下载 `SolidWorks_MCP_Setup_v1.0.0.exe`。
-   - 一键释放完整环境、自动探测目标电脑的 Node.js / Python (`pywin32`) / SOLIDWORKS 安装路径、可选自动执行 `pip install pywin32`、自动注册 Antigravity 与 Gemini CLI、创建桌面/开始菜单快捷方式，并内置 `loncoo.com` 在线更新检查。
+2. **四通道无缝接入（Antigravity / Gemini CLI / Gemini 桌面端原生连接器 / 零弹窗队列）**
+   - **Gemini 桌面端原生连接器（推荐）**：内置标准 **MCP Streamable HTTP**（`http://127.0.0.1:18766/mcp`）+ 零依赖 **OAuth 2.1 + PKCE + 6 位 PIN 码** 反向代理与一键 HTTPS 隧道（双击 `tunnel.bat` 或桌面「SolidWorks 云端MCP隧道(Gemini)」），复制生成的 `https://.../mcp` 填入 Gemini 桌面端自定义连接器即可直接调用 63 个工具。
+   - **Gemini 桌面端零弹窗文件热同步**：无需隧道或终端命令，在 Gemini 桌面端挂载安装目录并按内置 `GEMINI_SOLIDWORKS_SKILL.md` 读写 `tasks/inbox/*.json` → `tasks/outbox/<id>.result.json`（`tasks/status.json` 实时心跳）。
+   - **Antigravity / Gemini CLI**：安装器自动注册 `solidworks-2026` Stdio MCP（绑定内置便携 Node.js 与独立 `sw-com-worker.exe`）。
+   - **统一本地 Web 控制台 + CLI**：监听 `127.0.0.1:18766`，默认锁定 HTTP 修改 `stdioCommand` 与非回环 SSRF。
+3. **单文件 Windows 零依赖一键安装与跨机迁移 EXE**
+   - 从 [loncoo.com/downloads.html](https://loncoo.com/downloads.html) 或本仓库 [Releases](https://github.com/Chris-Lzy/solidworks-mcp/releases) 下载 `SolidWorks_MCP_Setup_v1.1.0.exe`。
+   - **内置便携版 Node.js 运行时 + 独立编译的 `sw-com-worker.exe`（内嵌 Python 3.12 + `pywin32`）**：目标新电脑**无需预装 Node.js 或 Python**，装好 SOLIDWORKS 后双击即可直接运行。
+   - 一键释放完整环境、自动注册 Antigravity 与 Gemini CLI（绑定内置 `runtime\node\node.exe` 与 `sw-com-worker.exe`）、创建桌面/开始菜单快捷方式，并内置 `loncoo.com` 在线更新检查。
 
 ## 快速启动
 
@@ -64,6 +66,7 @@ installer\build.bat
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| `POST` | `/mcp` | 原生 MCP Streamable HTTP (JSON-RPC 2.0) 端点（支持 `initialize`/`tools/list`/`tools/call`） |
 | `GET` | `/api/status` | 获取桥接状态、上游协议、工具数量 |
 | `GET` | `/api/config` | 获取当前配置与安全锁定状态 |
 | `POST` | `/api/config` | 更新回环上游地址/协议或恢复默认（Stdio 命令默认锁定在 `config.json`） |
